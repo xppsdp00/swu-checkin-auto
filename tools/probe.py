@@ -12,6 +12,7 @@ import traceback
 
 import requests
 
+from swu_checkin.check_in import _parse_dormitory_data
 from swu_checkin.get_info import (
     get_dormitory,
     get_student_id,
@@ -70,7 +71,15 @@ if tr:
         traceback.print_exc()
 
 dorm = step("3. get_dormitory（宿舍信息）", lambda: get_dormitory(token, TIMEOUT))
-print(f"  columnList: {json.dumps((dorm or {}).get('data', {}).get('columnList', []), ensure_ascii=False)[:600]}", flush=True)
+columns = (dorm or {}).get("data", {}).get("columnList", [])
+print(f"  columnList: {json.dumps(columns, ensure_ascii=False)[:600]}", flush=True)
+
+# 用生产代码解析一遍，验证缺坐标时的回退是否生效（不提交签到）
+try:
+    location, building, room = _parse_dormitory_data(columns)
+    print(f"  解析结果: location={location} building={building} room={room}", flush=True)
+except Exception:
+    traceback.print_exc()
 
 sid = step("4. get_student_id", lambda: get_student_id(token, TIMEOUT))
 print(f"  student_id: {'<非空 len=%d>' % len(sid) if sid else sid}", flush=True)

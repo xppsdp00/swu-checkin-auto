@@ -32,6 +32,14 @@ DEFAULT_RETRY_DELAY = 8
 # 放宽到 30 秒，最坏情况下三次尝试连休眠也就两分半，窗口内绰绰有余。
 DEFAULT_TIMEOUT = 30
 
+# 2026-11-28 起 getDormitory 的 columnList 不再返回带经纬度的定位列，
+# 只剩地址(qsqddd)和半径(qdbj)。这里回退到 2026-10-09 探针记录的
+# 荣昌校区签到点坐标——这组值此前被提交接口连续接受过。
+DEFAULT_CHECKIN_LOCATION = {
+    "latitude": 29.395363,
+    "longitude": 105.57973,
+}
+
 # 最近一次失败的真实原因。main() 会把它并进最后一行输出，
 # 于是微信推送正文里直接能看到原因，不用再翻 Actions 日志。
 _LAST_FAILURE = ""
@@ -142,6 +150,16 @@ def _parse_dormitory_data(dormitory_list: list) -> tuple[dict, str, str]:
         elif prop == "qdbj":
             room = item.get("value")
     
+    # 定位列即使存在，也可能只有地址没有经纬度；统一按缺失处理。
+    if location is not None and (
+        location.get("latitude") is None or location.get("longitude") is None
+    ):
+        location = None
+
+    if location is None:
+        location = dict(DEFAULT_CHECKIN_LOCATION)
+        print("[宿舍] 接口未返回坐标，使用内置荣昌签到点坐标", flush=True)
+
     if not all([location, building, room]):
         raise ValueError("宿舍信息不完整")
     
@@ -164,7 +182,15 @@ def _submit_checkin(token: str, timeout: int) -> int:
         # 获取宿舍信息
         dorm_response = get_dormitory(token, timeout)
         column_list = dorm_response.get("data", {}).get("columnList", [])
-        location, building, room = _parse_dormitory_data(column_list)
+        try:
+            location, building, room = _parse_dormitory_data(column_list)
+        except ValueError:
+            # 接口格式再变时，把原始列打出来，下次不用再猜
+            print(
+                f"[宿舍] columnList={json.dumps(column_list, ensure_ascii=False)[:800]}",
+                flush=True,
+            )
+            raise
         
         headers = {
             "fighter-auth-token": token,
