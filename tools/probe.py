@@ -24,6 +24,49 @@ TIMEOUT = 15
 u = os.environ["SWUDK_USERNAME"]
 p = os.environ["SWUDK_PASSWORD"]
 
+VERIFY_URL = "https://of.swu.edu.cn/gateway/fighter-baida/api/cqlc/verify"
+VERIFY_BUSINESS_KEY = "d7402bfaebf411f1b5760242ac130002"
+
+
+def verify_location(token: str, address: str, latitude: float, longitude: float) -> None:
+    """只读校验：这组坐标是否落在签到范围内（不提交签到）。"""
+    map_data = {
+        "errorCode": 0,
+        "errorMessage": "",
+        "locationType": 5,
+        "accuracy": 30,
+        "latitude": latitude,
+        "longitude": longitude,
+        "province": "",
+        "city": "",
+        "district": "",
+        "road": "",
+        "address": address,
+        "netType": "wifi",
+        "operatorType": "unknown",
+        "imei": "imei",
+        "time": int(time.time() * 1000),
+        "provider": "lbs",
+        "isFromMock": False,
+        "isGpsEnabled": True,
+        "isWifiEnabled": True,
+        "isMobileEnabled": True,
+        "isOffset": True,
+        "cityAdCode": "023",
+        "districtAdCode": "500109",
+    }
+    response = requests.post(
+        VERIFY_URL,
+        params={"businessKey": VERIFY_BUSINESS_KEY},
+        headers={
+            "fighter-auth-token": token,
+            "Content-Type": "application/json;charset=UTF-8",
+        },
+        json={"mapData": map_data},
+        timeout=TIMEOUT,
+    )
+    print(f"  verify: HTTP {response.status_code} {response.text[:500]}", flush=True)
+
 
 def bj() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + 8 * 3600))
@@ -78,6 +121,7 @@ print(f"  columnList: {json.dumps(columns, ensure_ascii=False)[:600]}", flush=Tr
 try:
     location, building, room = _parse_dormitory_data(columns)
     print(f"  解析结果: location={location} building={building} room={room}", flush=True)
+    verify_location(token, building, location["latitude"], location["longitude"])
 except Exception:
     traceback.print_exc()
 
