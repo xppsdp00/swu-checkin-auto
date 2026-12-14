@@ -117,6 +117,12 @@ def trace_login(username: str, password: str) -> str:
     session = requests.Session()
 
     def show(tag, resp):
+        for i, h in enumerate(resp.history):
+            loc = h.headers.get("Location")
+            print(
+                f"  [{tag}] hop{i} HTTP {h.status_code} -> {brief(loc, 220) if loc else brief(h.url, 180)}",
+                flush=True,
+            )
         print(
             f"  [{tag}] HTTP {resp.status_code} len={len(resp.content)} url={brief(resp.url, 160)}",
             flush=True,
@@ -177,6 +183,7 @@ def trace_login(username: str, password: str) -> str:
     ticket_cd = transform_ticket(ticket_st)
     resp = session.get(f"{CAS_CALLBACK_URL}?code={ticket_cd}@@hxbeat&state={state}", timeout=TIMEOUT)
     show("8a callback", resp)
+    print(f"  [8a callback] full body: {brief(resp.text, 2500)}", flush=True)
 
     token_st = extract_ticket_from_url(resp.url)
     print(f"  token ticket: {'yes len=%d' % len(token_st) if token_st else 'NO'}", flush=True)
