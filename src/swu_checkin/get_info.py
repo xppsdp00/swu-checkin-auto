@@ -121,7 +121,15 @@ def extract_ticket_from_url(url: str) -> str:
     """从回调 URL 提取 ticket"""
     if "ticket=" not in url:
         return None
-    return urllib.parse.unquote(url).split("ticket=")[1]
+    return urllib.parse.unquote(url).split("ticket=")[1].split("&")[0].split("#")[0]
+
+
+def _exchange_token(session: requests.Session, ticket: str, timeout: int) -> str:
+    """用 CAS ticket 换取 fighter-auth-token，失败返回空字符串。"""
+    exchange_url = f"{TOKEN_EXCHANGE_URL}?token={ticket}&remember=true"
+    token_response = session.get(exchange_url, timeout=timeout).json()
+    data = token_response.get("data") if isinstance(token_response, dict) else None
+    return data if isinstance(data, str) and data else ""
 
 
 # ===== 主要登录流程 =====
@@ -144,7 +152,9 @@ def get_token(username: str, password: str, timeout: int = 10) -> str:
     """
     try:
         return _get_token(username, password, timeout)
-    except (requests.exceptions.RequestException, json.JSONDecodeError, KeyError, ValueError, TypeError):
+    except (requests.exceptions.RequestException, json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
+        # 以前这里静默返回空串，线上只看到 [3] 登录失败，完全不知道断在哪一步。
+        print(f"[登录异常] {type(exc).__name__}: {exc}", flush=True)
         return ""
 
 
@@ -197,33 +207,40 @@ def _get_token(username: str, password: str, timeout: int) -> str:
     )
     
     debug_print(response.url)
-    
+
     # 步骤 7: 提取并转换 ticket
     ticket_st = extract_ticket_from_url(response.url)
     if not ticket_st:
         return ""
-    
+
+    # 2026-12 认证链改动：uaaap 的 callbackAuthorize 现在直接 302 一路跳完整个
+    # 联邦登录链，requests 默认跟随重定向，POST /UI/Login 的终点变成
+    # https://of.swu.edu.cn/&ticket=ST-...（页面 404，但 URL 里的 ticket 有效）。
+    # 旧逻辑会再拿这个 ticket 转码后重放 callback——但最初的 code 已在自动跳转中
+    # 被消费，重放只会得到 500「第三方授权异常」，表现为 [3] 登录失败。
+    # 这里先尝试直接用终点 URL 的 ticket 换 token；成功即返回。
+    if "callbackAuthorize" not in response.url:
+        token = _exchange_token(session, ticket_st, timeout)
+        if token:
+            debug_print(f"token: {token}")
+            return token
+
+    # 旧流程（callbackAuthorize 尚未自动跳转时）：转码 ticket 后手动访问回调
     ticket_cd = transform_ticket(ticket_st)
-    
+
     # 步骤 8a: 使用转换后的 ticket 访问回调
     callback_url = f"{CAS_CALLBACK_URL}?code={ticket_cd}@@hxbeat&state={state}"
     response = session.get(callback_url, timeout=timeout)
-    
+
     # 步骤 8b: 从最终回调 URL 获取 token ticket
     token_st = extract_ticket_from_url(response.url)
     if not token_st:
         return ""
-    
+
     # 步骤 8c: 用 token ticket 换取最终 token
-    exchange_url = f"{TOKEN_EXCHANGE_URL}?token={token_st}&remember=true"
-    token_response = session.get(exchange_url, timeout=timeout).json()
-    
-    if "data" not in token_response:
-        return ""
-    
-    token = token_response["data"]
+    token = _exchange_token(session, token_st, timeout)
     debug_print(f"token: {token}")
-    
+
     return token
 
 
