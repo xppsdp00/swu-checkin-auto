@@ -14,11 +14,27 @@ import requests
 
 from swu_checkin.check_in import _parse_dormitory_data
 from swu_checkin.get_info import (
+    CAS_CALLBACK_URL,
+    CAS_LOGIN_ENTRY_URL,
+    IDM_BASE_URL,
+    IDM_VALIDATE_CODE_URL,
+    OAUTH_GOTO_BASE64,
+    TOKEN_EXCHANGE_URL,
+    USER_INFO_URL,
+    build_idm_login_url,
+    build_login_form_data,
+    extract_state_from_url,
+    extract_ticket_from_url,
     get_dormitory,
     get_student_id,
     get_token,
     get_transition_today,
+    parse_code_random,
+    recognize_captcha,
+    transform_ticket,
 )
+from swu_checkin.des import des
+from swu_checkin.identity import submit_identity_selection_if_needed
 
 TIMEOUT = 15
 u = os.environ["SWUDK_USERNAME"]
@@ -92,9 +108,99 @@ print(f"python      : {sys.version.split()[0]}")
 print(f"出口 IP     : {step('出口 IP', lambda: requests.get('https://api.ipify.org', timeout=TIMEOUT).text)}")
 print("=" * 60)
 
+def brief(text: str, n: int = 400) -> str:
+    return " ".join(str(text).split())[:n]
+
+
+def trace_login(username: str, password: str) -> str:
+    """逐步复现 get_token，每一步都打印 HTTP 状态和结果摘要（不打印凭证/token）。"""
+    session = requests.Session()
+
+    def show(tag, resp):
+        print(
+            f"  [{tag}] HTTP {resp.status_code} len={len(resp.content)} url={brief(resp.url, 160)}",
+            flush=True,
+        )
+        loc = resp.headers.get("Location")
+        if loc:
+            print(f"  [{tag}] Location: {brief(loc, 200)}", flush=True)
+        print(f"  [{tag}] body: {brief(resp.text, 300)}", flush=True)
+
+    resp = session.get(CAS_LOGIN_ENTRY_URL, timeout=TIMEOUT)
+    show("1 CAS", resp)
+    state = extract_state_from_url(resp.url)
+    print(f"  state: {state}", flush=True)
+    if not state:
+        return ""
+
+    resp = session.get(build_idm_login_url(state), timeout=TIMEOUT)
+    show("2 IDM", resp)
+    code_random = parse_code_random(resp.text)
+    print(f"  codeRandom: {code_random}", flush=True)
+    if not code_random:
+        return ""
+
+    enc_user, enc_pass = des(username, password, code_random)
+    print(f"  DES encrypted: user_len={len(enc_user)} pass_len={len(enc_pass)}", flush=True)
+
+    try:
+        captcha_resp = session.get(IDM_VALIDATE_CODE_URL, timeout=TIMEOUT)
+        print(
+            f"  [4 captcha] HTTP {captcha_resp.status_code} len={len(captcha_resp.content)} "
+            f"ctype={captcha_resp.headers.get('Content-Type')}",
+            flush=True,
+        )
+    except Exception:
+        traceback.print_exc()
+    captcha = recognize_captcha(session, TIMEOUT)
+    print(f"  captcha OCR: {captcha!r}", flush=True)
+
+    form_data = build_login_form_data(enc_user, enc_pass, captcha)
+    resp = session.post(f"{IDM_BASE_URL}/UI/Login", data=form_data, timeout=TIMEOUT)
+    show("5 POST login", resp)
+    print(f"  cookies: {[c.name for c in session.cookies]}", flush=True)
+
+    resp = submit_identity_selection_if_needed(
+        session,
+        resp,
+        login_url=f"{IDM_BASE_URL}/UI/Login",
+        goto_value=OAUTH_GOTO_BASE64,
+        timeout=TIMEOUT,
+    )
+    show("6 identity", resp)
+
+    ticket_st = extract_ticket_from_url(resp.url)
+    print(f"  ticket from url: {'yes len=%d' % len(ticket_st) if ticket_st else 'NO'}", flush=True)
+    if not ticket_st:
+        return ""
+
+    ticket_cd = transform_ticket(ticket_st)
+    resp = session.get(f"{CAS_CALLBACK_URL}?code={ticket_cd}@@hxbeat&state={state}", timeout=TIMEOUT)
+    show("8a callback", resp)
+
+    token_st = extract_ticket_from_url(resp.url)
+    print(f"  token ticket: {'yes len=%d' % len(token_st) if token_st else 'NO'}", flush=True)
+    if not token_st:
+        return ""
+
+    resp = session.get(f"{TOKEN_EXCHANGE_URL}?token={token_st}&remember=true", timeout=TIMEOUT)
+    show("8c exchange", resp)
+    try:
+        body = resp.json()
+        print(f"  exchange keys: {list(body) if isinstance(body, dict) else type(body).__name__}", flush=True)
+        data = body.get("data") if isinstance(body, dict) else None
+        return data if isinstance(data, str) else ""
+    except Exception:
+        traceback.print_exc()
+        return ""
+
+
 token = step("1. get_token（登录）", lambda: get_token(u, p, TIMEOUT))
 print(f"  token: {'<非空 len=%d>' % len(token) if token else '<空!> 登录失败>'}", flush=True)
 if not token:
+    print("\n=== 逐步登录 trace ===", flush=True)
+    tok2 = step("trace_login", lambda: trace_login(u, p))
+    print(f"  trace token: {'yes' if tok2 else 'no'}", flush=True)
     sys.exit("登录失败，探针到此结束")
 
 tr = step("2. get_transition_today（今日任务）", lambda: get_transition_today(token, TIMEOUT))
