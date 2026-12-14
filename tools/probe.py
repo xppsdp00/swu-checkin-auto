@@ -175,8 +175,16 @@ def trace_login(username: str, password: str) -> str:
     )
     show("6 identity", resp)
 
-    ticket_st = extract_ticket_from_url(resp.url)
-    print(f"  ticket from url: {'yes len=%d' % len(ticket_st) if ticket_st else 'NO'}", flush=True)
+    ticket_st = None
+    for hop in reversed(resp.history):
+        if "callbackAuthorize" in hop.url and "ticket=" in hop.url:
+            ticket_st = extract_ticket_from_url(hop.url)
+            print(f"  ticket from history [{hop.status_code} {brief(hop.url, 120)}]", flush=True)
+            break
+    if not ticket_st:
+        ticket_st = extract_ticket_from_url(resp.url)
+        print("  ticket from final url", flush=True)
+    print(f"  ticket: {'yes len=%d' % len(ticket_st) if ticket_st else 'NO'}", flush=True)
     if not ticket_st:
         return ""
 
