@@ -175,6 +175,20 @@ def trace_login(username: str, password: str) -> str:
     )
     show("6 identity", resp)
 
+    # 尝试 A：自动重定向链最终 URL 里的 ticket 直接换 token
+    final_ticket = extract_ticket_from_url(resp.url)
+    if final_ticket:
+        print("  --- 尝试 A：直接用最终 URL 的 ticket 换 token ---", flush=True)
+        r2 = session.get(f"{TOKEN_EXCHANGE_URL}?token={final_ticket}&remember=true", timeout=TIMEOUT)
+        show("A exchange", r2)
+        try:
+            body = r2.json()
+            if isinstance(body, dict) and body.get("data"):
+                print(f"  A token: yes len={len(str(body['data']))}", flush=True)
+                return str(body["data"])
+        except Exception:
+            traceback.print_exc()
+
     ticket_st = None
     for hop in reversed(resp.history):
         if "callbackAuthorize" in hop.url and "ticket=" in hop.url:
